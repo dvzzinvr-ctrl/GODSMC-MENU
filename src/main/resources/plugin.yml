@@ -1,0 +1,12 @@
+name: GODSMC-Menu
+version: 1.0.0
+main: br.godsmc.menu.GodsmcMenu
+api-version: '1.21'
+
+commands:
+  godsmc:
+    description: Configura o lobby e a arena
+  tpaccept:
+    description: Aceita um pedido de teleporte
+  tpdeny:
+    description: Recusa um pedido de teleporte
