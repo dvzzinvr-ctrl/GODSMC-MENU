@@ -1,12 +1,35 @@
 name: GODSMC-Menu
-version: 1.0.0
+version: 1.1.0
 main: br.godsmc.menu.GodsmcMenu
 api-version: '1.21'
 
 commands:
   godsmc:
-    description: Configura o lobby e a arena
+    description: Abre o menu principal e configura o servidor
+    usage: /godsmc
+    permission: godsmc.use
+
   tpaccept:
     description: Aceita um pedido de teleporte
+    usage: /tpaccept
+
   tpdeny:
     description: Recusa um pedido de teleporte
+    usage: /tpdeny
+
+  clanaccept:
+    description: Aceita um convite de clã
+    usage: /clanaccept
+
+  clandeny:
+    description: Recusa um convite de clã
+    usage: /clandeny
+
+permissions:
+  godsmc.use:
+    description: Permite abrir o menu GODSMC
+    default: true
+
+  godsmc.admin:
+    description: Permite configurar lobby e arena
+    default: op
