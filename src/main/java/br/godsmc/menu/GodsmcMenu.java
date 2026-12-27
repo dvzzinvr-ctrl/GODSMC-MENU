@@ -497,17 +497,9 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
             if (isDangerous(feet.getType()) || isDangerous(head.getType())) continue;
             if (!feet.isPassable() || !head.isPassable()) continue;
 
-            if (groundType == Material.LEAVES
-                    || groundType == Material.OAK_LEAVES
-                    || groundType == Material.SPRUCE_LEAVES
-                    || groundType == Material.BIRCH_LEAVES
-                    || groundType == Material.JUNGLE_LEAVES
-                    || groundType == Material.ACACIA_LEAVES
-                    || groundType == Material.DARK_OAK_LEAVES
-                    || groundType == Material.MANGROVE_LEAVES
-                    || groundType == Material.CHERRY_LEAVES) {
-                continue;
-            }
+            if (groundType.name().endsWith("_LEAVES")) {
+    continue;
+        }
 
             Location location = new Location(
                     world, x + 0.5, y + 1, z + 0.5,
@@ -518,7 +510,7 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
             if (!border.isInside(location)) continue;
 
             return location;
-        }
+        
 
         return null;
     }
