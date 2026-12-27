@@ -1,13 +1,16 @@
 package br.godsmc.menu;
 
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 
 import org.bukkit.*;
+import org.bukkit.block.Block;
 import org.bukkit.command.*;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.entity.Player;
 import org.bukkit.event.*;
+import org.bukkit.event.block.Action;
 import org.bukkit.event.inventory.*;
 import org.bukkit.event.player.*;
 import org.bukkit.inventory.*;
@@ -19,13 +22,14 @@ import org.bukkit.scheduler.BukkitTask;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
 
 public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor {
 
     private NamespacedKey playerKey;
+    private NamespacedKey compassKey;
 
     private final Map<UUID, BukkitTask> teleports = new HashMap<>();
-    private final Map<UUID, Location> teleportStarts = new HashMap<>();
     private final Map<UUID, PendingRequest> requests = new HashMap<>();
     private final Map<UUID, String> clanInvites = new HashMap<>();
     private final Map<UUID, Prompt> prompts = new ConcurrentHashMap<>();
@@ -68,12 +72,16 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
 
     @Override
     public void onEnable() {
+        saveDefaultConfig();
+
         playerKey = new NamespacedKey(this, "target_player");
+        compassKey = new NamespacedKey(this, "godsmc_compass");
 
         getServer().getPluginManager().registerEvents(this, this);
 
         String[] commands = {
-                "godsmc", "tpaccept", "tpdeny",
+                "godsmc", "menu", "rtp",
+                "tpaccept", "tpdeny",
                 "clanaccept", "clandeny"
         };
 
@@ -97,27 +105,31 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
         }
 
         teleports.clear();
-        teleportStarts.clear();
     }
 
     // =====================================
-    // ITENS E MENUS
+    // CORES E ITENS
     // =====================================
 
     private String color(String text) {
         return ChatColor.translateAlternateColorCodes('&', text);
     }
 
+    private Component component(String text) {
+        return LegacyComponentSerializer.legacySection()
+                .deserialize(color(text));
+    }
+
     private ItemStack item(Material material, String name, String... lore) {
         ItemStack stack = new ItemStack(material);
         ItemMeta meta = stack.getItemMeta();
 
-        meta.displayName(Component.text(color(name)));
+        meta.displayName(component(name));
 
         List<Component> lines = new ArrayList<>();
 
         for (String line : lore) {
-            lines.add(Component.text(color(line)));
+            lines.add(component(line));
         }
 
         meta.lore(lines);
@@ -126,11 +138,39 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
         return stack;
     }
 
+    private ItemStack createCompass() {
+        ItemStack compass = item(
+                Material.COMPASS,
+                "&bGODSMC &7• &fMenu",
+                "&7Clique para abrir o menu"
+        );
+
+        ItemMeta meta = compass.getItemMeta();
+        meta.getPersistentDataContainer().set(
+                compassKey,
+                PersistentDataType.BYTE,
+                (byte) 1
+        );
+        compass.setItemMeta(meta);
+
+        return compass;
+    }
+
+    private boolean isGodsmcCompass(ItemStack stack) {
+        if (stack == null || !stack.hasItemMeta()) return false;
+
+        Byte value = stack.getItemMeta()
+                .getPersistentDataContainer()
+                .get(compassKey, PersistentDataType.BYTE);
+
+        return value != null && value == (byte) 1;
+    }
+
     private Inventory createMenu(Menu menu, String title) {
         MenuHolder holder = new MenuHolder(menu);
 
         Inventory inv = Bukkit.createInventory(
-                holder, 27, Component.text(color(title))
+                holder, 27, component(title)
         );
 
         holder.setInventory(inv);
@@ -144,14 +184,25 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
         }
 
         if (menu != Menu.MAIN) {
-            inv.setItem(22, item(
-                    Material.ARROW,
-                    "&cVoltar"
-            ));
+            inv.setItem(22, item(Material.ARROW, "&cVoltar"));
         }
 
         return inv;
     }
+
+    private void fill(Inventory inv) {
+        ItemStack pane = item(
+                Material.BLACK_STAINED_GLASS_PANE, " "
+        );
+
+        for (int i = 0; i < inv.getSize(); i++) {
+            inv.setItem(i, pane);
+        }
+    }
+
+    // =====================================
+    // MENU PRINCIPAL
+    // =====================================
 
     private void openMain(Player p) {
         Inventory inv = createMenu(
@@ -173,7 +224,7 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
         inv.setItem(14, item(
                 Material.COMPASS,
                 "&bTeleportes",
-                "&7Arena e lobby"
+                "&7Arena, lobby e RTP"
         ));
 
         inv.setItem(16, item(
@@ -185,16 +236,18 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
         p.openInventory(inv);
     }
 
+    // =====================================
+    // JOGADORES
+    // =====================================
+
     private ItemStack playerHead(Player target) {
         ItemStack head = new ItemStack(Material.PLAYER_HEAD);
         SkullMeta meta = (SkullMeta) head.getItemMeta();
 
         meta.setOwningPlayer(target);
-        meta.displayName(Component.text(color("&e" + target.getName())));
+        meta.displayName(component("&e" + target.getName()));
 
-        meta.lore(List.of(
-                Component.text(color("&7Clique para selecionar"))
-        ));
+        meta.lore(List.of(component("&7Clique para selecionar")));
 
         meta.getPersistentDataContainer().set(
                 playerKey,
@@ -207,9 +260,7 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
     }
 
     private UUID readPlayer(ItemStack stack) {
-        if (stack == null || !stack.hasItemMeta()) {
-            return null;
-        }
+        if (stack == null || !stack.hasItemMeta()) return null;
 
         String value = stack.getItemMeta()
                 .getPersistentDataContainer()
@@ -225,23 +276,14 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
     }
 
     private String getItemName(ItemStack stack) {
-        if (stack == null || !stack.hasItemMeta()) {
-            return "";
-        }
+        if (stack == null || !stack.hasItemMeta()) return "";
 
         Component name = stack.getItemMeta().displayName();
-
         if (name == null) return "";
 
         return PlainTextComponentSerializer.plainText()
-                .serialize(name)
-                .replaceAll("§[0-9a-fk-or]", "")
-                .trim();
+                .serialize(name).trim();
     }
-
-    // =====================================
-    // JOGADORES
-    // =====================================
 
     private void openPlayers(Player p) {
         Inventory inv = createMenu(
@@ -256,7 +298,6 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
             inv.setItem(slot, playerHead(target));
 
             slot++;
-
             if (slot % 9 == 8) slot += 2;
             if (slot >= 22) break;
         }
@@ -273,17 +314,13 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
             return;
         }
 
-        MenuHolder holder = new MenuHolder(
-                Menu.PLAYER_ACTIONS, targetId
-        );
+        MenuHolder holder = new MenuHolder(Menu.PLAYER_ACTIONS, targetId);
 
         Inventory inv = Bukkit.createInventory(
-                holder, 27,
-                Component.text(color("&8" + target.getName()))
+                holder, 27, component("&8" + target.getName())
         );
 
         holder.setInventory(inv);
-
         fill(inv);
 
         inv.setItem(11, item(
@@ -308,9 +345,7 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
     // =====================================
 
     private void openHomes(Player p) {
-        Inventory inv = createMenu(
-                Menu.HOMES, "&8Suas Homes"
-        );
+        Inventory inv = createMenu(Menu.HOMES, "&8Suas Homes");
 
         inv.setItem(11, item(
                 Material.LIME_BED,
@@ -342,7 +377,6 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
         );
 
         String path = "homes." + p.getUniqueId();
-
         ConfigurationSection section =
                 getConfig().getConfigurationSection(path);
 
@@ -362,7 +396,6 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
                 ));
 
                 slot++;
-
                 if (slot % 9 == 8) slot += 2;
                 if (slot >= 22) break;
             }
@@ -372,18 +405,22 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
     }
 
     // =====================================
-    // TELEPORTES
+    // TELEPORTES E RTP
     // =====================================
 
     private void openTeleports(Player p) {
-        Inventory inv = createMenu(
-                Menu.TELEPORTS, "&8Teleportes"
-        );
+        Inventory inv = createMenu(Menu.TELEPORTS, "&8Teleportes");
 
         inv.setItem(11, item(
                 Material.IRON_SWORD,
                 "&cArena PvP",
                 "&7Ir para a arena"
+        ));
+
+        inv.setItem(13, item(
+                Material.ENDER_PEARL,
+                "&dRTP",
+                "&7Teleportar para um local aleatório"
         ));
 
         inv.setItem(15, item(
@@ -395,9 +432,7 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
         p.openInventory(inv);
     }
 
-    private void teleportToConfig(
-            Player p, String path, String label
-    ) {
+    private void teleportToConfig(Player p, String path, String label) {
         Location destination = getConfig().getLocation(path);
 
         if (destination == null || destination.getWorld() == null) {
@@ -408,9 +443,105 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
         startTeleport(p, destination, label);
     }
 
-    private void startTeleport(
-            Player p, Location destination, String label
-    ) {
+    private boolean isDangerous(Material material) {
+        return material == Material.LAVA
+                || material == Material.WATER
+                || material == Material.MAGMA_BLOCK
+                || material == Material.CAMPFIRE
+                || material == Material.SOUL_CAMPFIRE
+                || material == Material.FIRE
+                || material == Material.SOUL_FIRE
+                || material == Material.CACTUS
+                || material == Material.SWEET_BERRY_BUSH
+                || material == Material.POWDER_SNOW
+                || material == Material.POINTED_DRIPSTONE
+                || material == Material.WITHER_ROSE
+                || material == Material.SWEET_BERRY_BUSH;
+    }
+
+    private Location findSafeRtpLocation(Player p) {
+        World world = p.getWorld();
+        WorldBorder border = world.getWorldBorder();
+
+        double centerX = border.getCenter().getX();
+        double centerZ = border.getCenter().getZ();
+        double halfSize = border.getSize() / 2.0 - 16;
+
+        if (halfSize <= 0) return null;
+
+        ThreadLocalRandom random = ThreadLocalRandom.current();
+
+        for (int attempt = 0; attempt < 250; attempt++) {
+            int x = (int) Math.floor(
+                    centerX + random.nextDouble(-halfSize, halfSize)
+            );
+
+            int z = (int) Math.floor(
+                    centerZ + random.nextDouble(-halfSize, halfSize)
+            );
+
+            int y = world.getHighestBlockYAt(x, z);
+
+            if (y <= world.getMinHeight()
+                    || y + 2 >= world.getMaxHeight()) {
+                continue;
+            }
+
+            Block ground = world.getBlockAt(x, y, z);
+            Block feet = world.getBlockAt(x, y + 1, z);
+            Block head = world.getBlockAt(x, y + 2, z);
+
+            Material groundType = ground.getType();
+
+            if (!groundType.isSolid() || isDangerous(groundType)) continue;
+            if (isDangerous(feet.getType()) || isDangerous(head.getType())) continue;
+            if (!feet.isPassable() || !head.isPassable()) continue;
+
+            if (groundType == Material.LEAVES
+                    || groundType == Material.OAK_LEAVES
+                    || groundType == Material.SPRUCE_LEAVES
+                    || groundType == Material.BIRCH_LEAVES
+                    || groundType == Material.JUNGLE_LEAVES
+                    || groundType == Material.ACACIA_LEAVES
+                    || groundType == Material.DARK_OAK_LEAVES
+                    || groundType == Material.MANGROVE_LEAVES
+                    || groundType == Material.CHERRY_LEAVES) {
+                continue;
+            }
+
+            Location location = new Location(
+                    world, x + 0.5, y + 1, z + 0.5,
+                    p.getLocation().getYaw(),
+                    p.getLocation().getPitch()
+            );
+
+            if (!border.isInside(location)) continue;
+
+            return location;
+        }
+
+        return null;
+    }
+
+    private void startRtp(Player p) {
+        if (teleports.containsKey(p.getUniqueId())) {
+            p.sendMessage(color("&cVocê já tem um teleporte em andamento."));
+            return;
+        }
+
+        p.sendMessage(color("&eProcurando um local seguro..."));
+
+        Location destination = findSafeRtpLocation(p);
+
+        if (destination == null) {
+            p.sendMessage(color("&cNão foi possível encontrar um local seguro. Tente novamente."));
+            return;
+        }
+
+        startTeleport(p, destination, "RTP");
+    }
+
+    private void startTeleport(Player p, Location destination, String label) {
         UUID id = p.getUniqueId();
 
         if (teleports.containsKey(id)) {
@@ -418,19 +549,17 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
             return;
         }
 
-        if (destination.getWorld() == null) {
-            p.sendMessage(color("&cMundo de destino inválido."));
+        if (destination == null || destination.getWorld() == null) {
+            p.sendMessage(color("&cDestino inválido."));
             return;
         }
 
         Location start = p.getLocation().clone();
-        teleportStarts.put(id, start);
 
         p.sendMessage(color("&eTeleporte em 3 segundos. Não se mova!"));
-        p.sendActionBar(Component.text(color("&eTeleportando em &f3&e...")));
 
         BukkitTask task = new BukkitRunnable() {
-            int seconds = 2;
+            int seconds = 3;
 
             @Override
             public void run() {
@@ -441,21 +570,21 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
                 }
 
                 if (seconds > 0) {
-                    p.sendActionBar(Component.text(
-                            color("&eTeleportando em &f" + seconds + "&e...")
+                    p.sendActionBar(component(
+                            "&eTeleportando em &f" + seconds + "&e..."
                     ));
-
                     seconds--;
                     return;
                 }
 
                 p.teleport(destination);
+                p.sendActionBar(component("&aTeleporte concluído!"));
                 p.sendMessage(color("&aTeleporte concluído: " + label + "!"));
 
                 cancelTeleport(id);
                 cancel();
             }
-        }.runTaskTimer(this, 20L, 20L);
+        }.runTaskTimer(this, 0L, 20L);
 
         teleports.put(id, task);
     }
@@ -463,11 +592,7 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
     private void cancelTeleport(UUID id) {
         BukkitTask task = teleports.remove(id);
 
-        if (task != null) {
-            task.cancel();
-        }
-
-        teleportStarts.remove(id);
+        if (task != null) task.cancel();
     }
 
     @EventHandler
@@ -481,24 +606,24 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
 
         if (to == null) return;
 
-        if (from.getWorld() != to.getWorld()
-                || from.distanceSquared(to) > 0.0001) {
+        boolean moved = from.getWorld() != to.getWorld()
+                || from.getX() != to.getX()
+                || from.getY() != to.getY()
+                || from.getZ() != to.getZ();
 
+        if (moved) {
             e.getPlayer().sendMessage(
                     color("&cTeleporte cancelado: você se moveu.")
             );
-
             cancelTeleport(id);
         }
     }
 
     // =====================================
-    // PEDIDOS DE TELEPORTE
+    // PEDIDOS DE TELEPORTE ENTRE JOGADORES
     // =====================================
 
-    private void requestTeleport(
-            Player requester, UUID targetId, boolean pull
-    ) {
+    private void requestTeleport(Player requester, UUID targetId, boolean pull) {
         Player target = Bukkit.getPlayer(targetId);
 
         if (target == null || target.equals(requester)) {
@@ -547,17 +672,9 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
         }
 
         if (request.pull()) {
-            startTeleport(
-                    target,
-                    requester.getLocation(),
-                    "jogador"
-            );
+            startTeleport(target, requester.getLocation(), "jogador");
         } else {
-            startTeleport(
-                    requester,
-                    target.getLocation(),
-                    "jogador"
-            );
+            startTeleport(requester, target.getLocation(), "jogador");
         }
 
         target.sendMessage(color("&aPedido aceito."));
@@ -586,9 +703,7 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
     // =====================================
 
     private String getClan(Player p) {
-        return getConfig().getString(
-                "player-clans." + p.getUniqueId()
-        );
+        return getConfig().getString("player-clans." + p.getUniqueId());
     }
 
     private boolean isClanLeader(Player p, String clan) {
@@ -598,10 +713,7 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
     }
 
     private void openClans(Player p) {
-        Inventory inv = createMenu(
-                Menu.CLANS, "&8Clãs"
-        );
-
+        Inventory inv = createMenu(Menu.CLANS, "&8Clãs");
         String clan = getClan(p);
 
         if (clan == null) {
@@ -628,9 +740,7 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
     }
 
     private void openClanManage(Player p) {
-        Inventory inv = createMenu(
-                Menu.CLAN_MANAGE, "&8Gerenciar Clã"
-        );
+        Inventory inv = createMenu(Menu.CLAN_MANAGE, "&8Gerenciar Clã");
 
         inv.setItem(10, item(
                 Material.PLAYER_HEAD,
@@ -660,9 +770,7 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
     }
 
     private void openClanPlayers(Player p, boolean transfer) {
-        Menu menu = transfer
-                ? Menu.CLAN_TRANSFER
-                : Menu.CLAN_INVITE;
+        Menu menu = transfer ? Menu.CLAN_TRANSFER : Menu.CLAN_INVITE;
 
         Inventory inv = createMenu(
                 menu,
@@ -702,9 +810,7 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
             }
         } else {
             for (Player target : Bukkit.getOnlinePlayers()) {
-                if (target.equals(p)) continue;
-
-                if (getClan(target) != null) continue;
+                if (target.equals(p) || getClan(target) != null) continue;
 
                 inv.setItem(slot, playerHead(target));
 
@@ -718,21 +824,14 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
     }
 
     private void openClanColors(Player p) {
-        Inventory inv = createMenu(
-                Menu.CLAN_COLORS, "&8Cor do Clã"
-        );
+        Inventory inv = createMenu(Menu.CLAN_COLORS, "&8Cor do Clã");
 
         Material[] icons = {
-                Material.RED_WOOL,
-                Material.ORANGE_WOOL,
-                Material.YELLOW_WOOL,
-                Material.LIME_WOOL,
-                Material.GREEN_WOOL,
-                Material.LIGHT_BLUE_WOOL,
-                Material.BLUE_WOOL,
-                Material.PINK_WOOL,
-                Material.PURPLE_WOOL,
-                Material.WHITE_WOOL
+                Material.RED_WOOL, Material.ORANGE_WOOL,
+                Material.YELLOW_WOOL, Material.LIME_WOOL,
+                Material.GREEN_WOOL, Material.LIGHT_BLUE_WOOL,
+                Material.BLUE_WOOL, Material.PINK_WOOL,
+                Material.PURPLE_WOOL, Material.WHITE_WOOL
         };
 
         String[] names = {
@@ -762,25 +861,14 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
             return;
         }
 
-        getConfig().set(
-                "clans." + name + ".leader",
-                p.getUniqueId().toString()
-        );
+        getConfig().set("clans." + name + ".leader",
+                p.getUniqueId().toString());
 
-        getConfig().set(
-                "clans." + name + ".members",
-                List.of(p.getUniqueId().toString())
-        );
+        getConfig().set("clans." + name + ".members",
+                List.of(p.getUniqueId().toString()));
 
-        getConfig().set(
-                "clans." + name + ".color",
-                "GOLD"
-        );
-
-        getConfig().set(
-                "player-clans." + p.getUniqueId(),
-                name
-        );
+        getConfig().set("clans." + name + ".color", "GOLD");
+        getConfig().set("player-clans." + p.getUniqueId(), name);
 
         saveConfig();
 
@@ -871,11 +959,7 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
             return;
         }
 
-        getConfig().set(
-                "clans." + clan + ".leader",
-                targetId.toString()
-        );
-
+        getConfig().set("clans." + clan + ".leader", targetId.toString());
         saveConfig();
 
         leader.sendMessage(color("&aLiderança transferida!"));
@@ -924,15 +1008,11 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
 
         e.setCancelled(true);
 
-        if (e.getClickedInventory() != e.getView().getTopInventory()) {
-            return;
-        }
+        if (e.getClickedInventory() != e.getView().getTopInventory()) return;
 
         ItemStack clicked = e.getCurrentItem();
 
-        if (clicked == null || clicked.getType() == Material.AIR) {
-            return;
-        }
+        if (clicked == null || clicked.getType() == Material.AIR) return;
 
         int slot = e.getSlot();
 
@@ -942,7 +1022,6 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
         }
 
         switch (holder.menu) {
-
             case MAIN -> {
                 if (slot == 10) openPlayers(p);
                 if (slot == 12) openHomes(p);
@@ -952,10 +1031,7 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
 
             case PLAYERS -> {
                 UUID target = readPlayer(clicked);
-
-                if (target != null) {
-                    openPlayerActions(p, target);
-                }
+                if (target != null) openPlayerActions(p, target);
             }
 
             case PLAYER_ACTIONS -> {
@@ -983,7 +1059,6 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
 
             case HOME_LIST -> {
                 String home = getItemName(clicked);
-
                 Location loc = getConfig().getLocation(
                         "homes." + p.getUniqueId() + "." + home
                 );
@@ -998,13 +1073,11 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
 
             case HOME_DELETE -> {
                 String home = getItemName(clicked);
-
                 String path = "homes." + p.getUniqueId() + "." + home;
 
                 if (getConfig().contains(path)) {
                     getConfig().set(path, null);
                     saveConfig();
-
                     p.sendMessage(color("&aHome apagada."));
                     openHomeList(p, true);
                 }
@@ -1014,6 +1087,11 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
                 if (slot == 11) {
                     p.closeInventory();
                     teleportToConfig(p, "locations.pvp", "arena");
+                }
+
+                if (slot == 13) {
+                    p.closeInventory();
+                    startRtp(p);
                 }
 
                 if (slot == 15) {
@@ -1037,15 +1115,11 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
                 if (slot == 10) openClanPlayers(p, false);
                 if (slot == 12) openClanPlayers(p, true);
                 if (slot == 14) openClanColors(p);
-
-                if (slot == 16) {
-                    deleteClan(p);
-                }
+                if (slot == 16) deleteClan(p);
             }
 
             case CLAN_INVITE -> {
                 UUID target = readPlayer(clicked);
-
                 if (target != null) {
                     inviteToClan(p, target);
                     p.closeInventory();
@@ -1054,7 +1128,6 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
 
             case CLAN_TRANSFER -> {
                 UUID target = readPlayer(clicked);
-
                 if (target != null) {
                     transferClan(p, target);
                     p.closeInventory();
@@ -1090,30 +1163,61 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
         }
     }
 
-    private void fill(Inventory inv) {
-        ItemStack pane = item(
-                Material.BLACK_STAINED_GLASS_PANE, " "
-        );
+    // =====================================
+    // BÚSSOLA E MORTE
+    // =====================================
 
-        for (int i = 0; i < inv.getSize(); i++) {
-            inv.setItem(i, pane);
-        }
+    @EventHandler
+    public void onFirstJoin(PlayerJoinEvent e) {
+        Player p = e.getPlayer();
+        String path = "compass-issued." + p.getUniqueId();
+
+        // Entrega uma única vez. Não devolve a bússola após a morte.
+        if (getConfig().getBoolean(path, false)) return;
+
+        Bukkit.getScheduler().runTaskLater(this, () -> {
+            if (!p.isOnline()) return;
+
+            HashMap<Integer, ItemStack> leftover =
+                    p.getInventory().addItem(createCompass());
+
+            for (ItemStack stack : leftover.values()) {
+                p.getWorld().dropItemNaturally(p.getLocation(), stack);
+            }
+
+            getConfig().set(path, true);
+            saveConfig();
+        }, 20L);
     }
 
+    @EventHandler
+    public void onCompassUse(PlayerInteractEvent e) {
+        if (e.getAction() != Action.RIGHT_CLICK_AIR
+                && e.getAction() != Action.RIGHT_CLICK_BLOCK) {
+            return;
+        }
+
+        if (!isGodsmcCompass(e.getItem())) return;
+
+        e.setCancelled(true);
+        openMain(e.getPlayer());
+    }
+
+    // Não existe evento devolvendo a bússola na morte ou no renascimento.
+    // O Minecraft mantém o comportamento normal de dropar os itens.
+
     // =====================================
-    // CRIAÇÃO DE HOMES E CLÃS PELO CHAT
+    // HOMES E CLÃS PELO CHAT
     // =====================================
 
     @EventHandler
     public void onChat(AsyncPlayerChatEvent e) {
         Player p = e.getPlayer();
-
         Prompt prompt = prompts.remove(p.getUniqueId());
 
         if (prompt == null) return;
 
         e.setCancelled(true);
-
         String value = e.getMessage().trim();
 
         Bukkit.getScheduler().runTask(this, () -> {
@@ -1121,11 +1225,9 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
 
             if (value.length() < 1 || value.length() > 16
                     || !value.matches("[a-zA-Z0-9_-]+")) {
-
                 p.sendMessage(color(
                         "&cUse de 1 a 16 caracteres: letras, números, _ ou -."
                 ));
-
                 return;
             }
 
@@ -1180,6 +1282,26 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
     ) {
         String cmd = command.getName().toLowerCase();
 
+        if (cmd.equals("menu")) {
+            if (!(sender instanceof Player p)) {
+                sender.sendMessage("Use este comando dentro do jogo.");
+                return true;
+            }
+
+            openMain(p);
+            return true;
+        }
+
+        if (cmd.equals("rtp")) {
+            if (!(sender instanceof Player p)) {
+                sender.sendMessage("Use este comando dentro do jogo.");
+                return true;
+            }
+
+            startRtp(p);
+            return true;
+        }
+
         if (cmd.equals("godsmc")) {
             if (!(sender instanceof Player p)) {
                 sender.sendMessage("Use este comando dentro do jogo.");
@@ -1199,7 +1321,6 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
             if (args[0].equalsIgnoreCase("setlobby")) {
                 getConfig().set("locations.lobby", p.getLocation());
                 saveConfig();
-
                 p.sendMessage(color("&aLobby configurado!"));
                 return true;
             }
@@ -1207,15 +1328,13 @@ public class GodsmcMenu extends JavaPlugin implements Listener, CommandExecutor 
             if (args[0].equalsIgnoreCase("setpvp")) {
                 getConfig().set("locations.pvp", p.getLocation());
                 saveConfig();
-
-                p.sendMessage(color("&aArena PvP configurada!"));
+                p.sendMessage(color("&aArena configurada!"));
                 return true;
             }
 
             p.sendMessage(color("&e/godsmc"));
             p.sendMessage(color("&e/godsmc setlobby"));
             p.sendMessage(color("&e/godsmc setpvp"));
-
             return true;
         }
 
